@@ -1,0 +1,77 @@
+name: Build lvgl_micropython for ESP32-S3 (robust)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    container:
+      image: espressif/idf:release-v5.4
+
+    steps:
+      - name: Checkout kdschlosser fork + submodules
+        uses: actions/checkout@v4
+        with:
+          repository: lvgl-micropython/lvgl_micropython
+          submodules: recursive
+          fetch-depth: 1
+
+      - name: Sanity
+        shell: bash
+        run: |
+          set -eux
+          python3 --version
+          ls -la
+          test -f make.py
+
+      # Use THIS repo's ESP-IDF (lib/esp-idf), not /opt/esp/idf
+      - name: Install repo ESP-IDF tools
+        shell: bash
+        run: |
+          set -eux
+          unset IDF_PYTHON_ENV_PATH || true
+          ./lib/esp-idf/install.sh esp32,esp32s3
+
+      - name: Export repo ESP-IDF env + deps
+        shell: bash
+        run: |
+          set -eux
+          source ./lib/esp-idf/export.sh
+          idf.py --version
+          python3 -m pip install --upgrade pip click
+
+      - name: Build firmware (generic then SPIRAM_OCT fallback)
+        shell: bash
+        run: |
+          set -eux
+          source ./lib/esp-idf/export.sh
+          if ! python3 make.py esp32 -mpy_cross -submodules BOARD=ESP32_GENERIC_S3 | tee build.log; then
+            echo "Fallback: trying BOARD_VARIANT=SPIRAM_OCT..."
+            python3 make.py esp32 -mpy_cross -submodules BOARD=ESP32_GENERIC_S3 BOARD_VARIANT=SPIRAM_OCT | tee build.log
+          fi
+
+      - name: Locate firmware.bin anywhere (handles lib/micropython path)
+        id: locate
+        shell: bash
+        run: |
+          set -eux
+          echo "GITHUB_WORKSPACE = $GITHUB_WORKSPACE"
+          echo "Searching for firmware.bin under repo root..."
+          FOUND=$(find . -type f -name firmware.bin | head -n 1 || true)
+          test -n "$FOUND" || (echo "firmware.bin not found" && exit 1)
+          echo "firmware=$FOUND" >> "$GITHUB_OUTPUT"
+          echo "Found: $FOUND"
+
+      - name: Upload firmware artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: firmware
+          path: ${{ steps.locate.outputs.firmware }}
+
+      - name: Upload build log (optional)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log
+          path: build.log
